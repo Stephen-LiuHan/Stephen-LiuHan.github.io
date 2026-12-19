@@ -10,7 +10,7 @@ export const SCOPES = [
 ];
 
 const DEFAULTS = {
-  clientId: '',                     // Spotify Developer Dashboard の Client ID
+  clientId: '88f990067d784e489504f2c5adbbaa23',                   // Spotify Developer Dashboard の Client ID
   geminiKey: '',                    // 空なら LLM なし（ルールベース）で動作
   geminiModel: 'gemini-3.8-flash',  // 使えない場合は AI Studio で確認して変更
   proxyUrl: '',                     // 任意: worker/ の Gemini プロキシ URL（キーをブラウザに置かない場合）
