@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Swipe Playlist</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Swipe Playlist</div>
+    <div class="top-right">
+      <span id="user-name" class="user"></span>
+      <button id="btn-settings" class="icon" aria-label="設定">⚙</button>
+    </div>
+  </header>
+
+  <!-- ログイン -->
+  <main id="view-login" class="view center" hidden>
+    <h1>スワイプで、あなたの<br>「好き」を見つける</h1>
+    <p class="sub">曲カードを左右にスワイプして答えるだけ。最後にシーン別のプレイリストを Spotify に作ります。</p>
+    <button id="btn-login" class="btn primary big">Spotify でログイン</button>
+  </main>
+
+  <!-- スワイプ -->
+  <main id="view-swipe" class="view" hidden>
+    <div class="progress">
+      <div class="bar"><div id="progress-bar"></div></div>
+      <span id="progress-text">0 / 0</span>
+      <span id="llm-badge" class="mini"></span>
+    </div>
+    <div id="card-stack" class="stack"></div>
+    <div class="controls">
+      <button id="btn-left" class="btn round no">✕ スキップ</button>
+      <button id="btn-mid" class="btn round mid" hidden>どちらも微妙</button>
+      <button id="btn-right" class="btn round yes">♥ 承認</button>
+    </div>
+    <div class="sub-controls">
+      <button id="btn-finish" class="link" hidden>ここまでで結果を見る</button>
+      <button id="btn-restart" class="link">最初からやり直す</button>
+      <button id="btn-logout" class="link">ログアウト</button>
+    </div>
+  </main>
+
+  <!-- 結果 -->
+  <main id="view-result" class="view" hidden>
+    <h1 class="result-title">あなたのテーマ別プレイリスト</h1>
+    <p class="sub">名前は編集できます。不要な曲は × で外せます。</p>
+    <div id="result-list"></div>
+    <div class="result-actions">
+      <button id="btn-create" class="btn primary big">選んだテーマを Spotify に作成</button>
+      <button id="btn-continue" class="btn">続けてスワイプ（+10枚）</button>
+      <button id="btn-new" class="link">新しいセッション</button>
+    </div>
+  </main>
+
+  <!-- 設定 -->
+  <dialog id="settings">
+    <form id="settings-form" method="dialog">
+      <h2>設定</h2>
+      <label>Spotify Client ID<input name="clientId" required autocomplete="off"></label>
+      <p class="hint">Dashboard の Redirect URI に <code id="redirect-hint"></code> を登録してください</p>
+      <label>Gemini API キー（任意）<input name="geminiKey" type="password" autocomplete="off" placeholder="空ならAIなしで動作"></label>
+      <label>Gemini モデル<input name="geminiModel" autocomplete="off"></label>
+      <details>
+        <summary>プロキシ経由で使う（任意）</summary>
+        <label>プロキシ URL<input name="proxyUrl" autocomplete="off" placeholder="https://xxx.workers.dev"></label>
+        <label>プロキシ トークン<input name="proxyToken" type="password" autocomplete="off"></label>
+      </details>
+      <label>1セッションのカード枚数<input name="totalCards" type="number" min="10" max="100"></label>
+      <div class="dialog-actions">
+        <button type="button" id="btn-settings-cancel" class="btn">閉じる</button>
+        <button type="submit" class="btn primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="loading" class="loading" hidden><div class="spinner"></div><p id="loading-msg"></p></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
