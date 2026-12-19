@@ -38,6 +38,40 @@ export const BASIC_QUESTIONS = {
 
 export const PHASE_LABEL = { basic: '好み確認', axis: '雰囲気', scene: 'シーン別' };
 
+// 探索カード：ライブラリにない曲を「こういう曲好き？」と聞く
+export const DISCOVER_QUESTIONS = ['こういう曲好き？', 'この雰囲気、アリ？', '初めて聴くかも。好き？', 'こんなのはどう？'];
+
+// q は Spotify 検索の genre: フィルタに使う英語名、label は画面表示
+export const DISCOVER_GENRES = [
+  { q: 'city pop', label: 'シティポップ' },
+  { q: 'shibuya-kei', label: '渋谷系' },
+  { q: 'j-rock', label: '邦ロック' },
+  { q: 'anime', label: 'アニソン' },
+  { q: 'vocaloid', label: 'ボカロ' },
+  { q: 'k-pop', label: 'K-POP' },
+  { q: 'j-idol', label: 'アイドル' },
+  { q: 'lo-fi', label: 'Lo-Fi' },
+  { q: 'neo soul', label: 'ネオソウル' },
+  { q: 'r&b', label: 'R&B' },
+  { q: 'hip hop', label: 'ヒップホップ' },
+  { q: 'funk', label: 'ファンク' },
+  { q: 'jazz', label: 'ジャズ' },
+  { q: 'bossa nova', label: 'ボサノバ' },
+  { q: 'indie folk', label: 'インディーフォーク' },
+  { q: 'shoegaze', label: 'シューゲイザー' },
+  { q: 'math rock', label: 'マスロック' },
+  { q: 'edm', label: 'EDM' },
+  { q: 'house', label: 'ハウス' },
+  { q: 'synthwave', label: 'シンセウェイヴ' },
+  { q: 'classical', label: 'クラシック' },
+  { q: 'soundtrack', label: 'サントラ' },
+];
+
+// 5枚目以降、4枚に1枚を探索カードにする
+export function isDiscoverSlot(index) {
+  return index >= 4 && index % 4 === 3;
+}
+
 // 進行度で質問の切り口を切り替える（序盤→中盤→シーン別）
 export function phaseOf(index, total) {
   const r = index / Math.max(total, 1);

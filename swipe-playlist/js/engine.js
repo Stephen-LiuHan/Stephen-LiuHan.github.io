@@ -1,8 +1,8 @@
 // 質問エンジン：候補プール管理・カード生成（LLM / ルールベース）・スコアリング・テーマ分類
-import { THEMES, AXES, BASIC_QUESTIONS, phaseOf } from './themes.js';
+import { THEMES, AXES, BASIC_QUESTIONS, DISCOVER_QUESTIONS, DISCOVER_GENRES, phaseOf, isDiscoverSlot } from './themes.js';
 import * as sp from './spotify.js';
 
-const SESSION_KEY = 'swipe_session_v1';
+const SESSION_KEY = 'swipe_session_v2';
 const THEME_IDS = THEMES.map((t) => t.id);
 const AXIS_IDS = AXES.map((a) => a.id);
 
@@ -16,6 +16,38 @@ const shuffle = (a) => {
 };
 let seq = 0;
 const newId = () => `c${Date.now().toString(36)}${(seq++).toString(36)}`;
+
+// 1セッション内で同じ曲を出す上限（シーン別で高評価曲を聞き直す分を含む）
+const MAX_APPEAR = 2;
+
+// ユーザーのライブラリ由来の曲（探索カードでは出さない）
+const LIBRARY_SOURCES = new Set(['top_short', 'top_medium', 'top_long', 'saved']);
+
+// 反応がよかったジャンルほど選ばれやすく、まだ試していないジャンルも少し優先
+function pickGenre(stats, exclude) {
+  const list = DISCOVER_GENRES.filter((g) => !exclude.has(g.q));
+  const w = list.map((g) => {
+    const s = stats[g.q];
+    if (!s) return 1.2;
+    return Math.max(0.15, 1 + 2 * s.yes - 0.8 * s.no);
+  });
+  let r = Math.random() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < list.length; i++) { if ((r -= w[i]) <= 0) return list[i]; }
+  return list[list.length - 1];
+}
+
+// セッションをまたいで「出題済みの曲」を覚えておく（次回は後回しにする）
+const SHOWN_KEY = 'shown_tracks_v1';
+function loadShown() {
+  try { return JSON.parse(localStorage.getItem(SHOWN_KEY) || '{}'); } catch { return {}; }
+}
+function markShown(ids) {
+  const m = loadShown();
+  const now = Date.now();
+  ids.forEach((id) => { m[id] = now; });
+  const entries = Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 3000);
+  try { localStorage.setItem(SHOWN_KEY, JSON.stringify(Object.fromEntries(entries))); } catch { /* 容量超過は無視 */ }
+}
 
 // ---- LLM 出力スキーマ ----
 const TRACK_REF = {
@@ -46,6 +78,20 @@ const BATCH_SCHEMA = {
     },
   },
   required: ['cards'],
+};
+BATCH_SCHEMA.properties.discoveries = {
+  type: 'array',
+  description: '探索カード用の、ユーザーのライブラリにない実在の曲',
+  items: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      artist: { type: 'string' },
+      note: { type: 'string', description: 'ジャンルや雰囲気の短い紹介（日本語20字以内）' },
+      genre: { type: 'string', enum: [...DISCOVER_GENRES.map((g) => g.q), 'other'] },
+    },
+    required: ['title', 'artist', 'note', 'genre'],
+  },
 };
 
 const FINAL_SCHEMA = {
@@ -89,12 +135,13 @@ export class Engine {
     this.asked = {};         // theme -> [trackId]
     this.queue = [];         // 出題待ちカード
     this.expandedArtists = [];
+    this.genreStats = {};    // 探索ジャンル -> { yes, no }
   }
 
   // ---- 永続化（途中再開用） ----
   save() {
-    const { pool, order, history, scores, asked, queue, expandedArtists, total } = this;
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ pool, order, history, scores, asked, queue, expandedArtists, total }));
+    const { pool, order, history, scores, asked, queue, expandedArtists, genreStats, total } = this;
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ pool, order, history, scores, asked, queue, expandedArtists, genreStats, total }));
   }
   static clearSaved() { localStorage.removeItem(SESSION_KEY); }
 
@@ -102,7 +149,7 @@ export class Engine {
     if (resume) {
       try {
         const saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-        if (saved?.order?.length) { Object.assign(this, saved); return; }
+        if (saved?.order?.length) { Object.assign(this, saved); this.genreStats ??= {}; return; }
       } catch { /* 壊れていたら作り直す */ }
     }
     this.reset();
@@ -117,7 +164,7 @@ export class Engine {
       sp.getTopTracks('short_term'),
       sp.getTopTracks('medium_term'),
       sp.getTopTracks('long_term'),
-      sp.getSavedTracks(),
+      sp.getSavedTracksRandom(3), // ライブラリ全体からランダムに
     ]);
     const authFail = results.find((r) => r.status === 'rejected' && r.reason instanceof sp.AuthError);
     if (authFail) throw authFail.reason;
@@ -128,7 +175,20 @@ export class Engine {
         (await sp.searchTracks(q, 10)).forEach((t) => this.addTrack(t, 'seed'));
       }
     }
+
+    // 最近よく聴くアーティストの「まだ聴いていない曲」も混ぜる
+    const topArtists = [...new Set(this.order.map((id) => this.pool[id].artists[0]).filter(Boolean))];
+    for (const name of shuffle(topArtists).slice(0, 3)) {
+      this.expandedArtists.push(name);
+      try { (await sp.searchTracks(`artist:"${name}"`, 10)).forEach((t) => this.addTrack(t, 'explore')); } catch (e) {
+        if (e instanceof sp.AuthError) throw e;
+      }
+    }
+
+    // ランダムに並べたうえで、過去のセッションで出した曲ほど後ろへ回す
+    const shown = loadShown();
     shuffle(this.order);
+    this.order.sort((a, b) => (shown[a] || 0) - (shown[b] || 0));
   }
 
   addTrack(t, source) {
@@ -168,6 +228,25 @@ export class Engine {
     return s;
   }
   unseen() { const u = this.usedIds(); return this.order.filter((id) => !u.has(id)); }
+
+  // この曲が今セッションで（出題待ち・作成中のカードも含めて）何回出ているか
+  appearCount(id, pending = []) {
+    let n = 0;
+    for (const c of [...this.history, ...this.queue, ...pending]) if (c.trackIds.includes(id)) n++;
+    return n;
+  }
+  // 直前のカードに出た曲（連続で同じ曲を出さない）
+  recentIds(pending = []) {
+    const last = [...this.history, ...this.queue, ...pending].slice(-2);
+    return new Set(last.flatMap((c) => c.trackIds));
+  }
+  // 再出題してよい高評価曲（上限未満・直近に出ていない）をランダムな順で
+  reusableLiked(pending = [], exclude = new Set()) {
+    const recent = this.recentIds(pending);
+    const ids = this.likedIds().slice(0, 20)
+      .filter((id) => !exclude.has(id) && !recent.has(id) && this.appearCount(id, pending) < MAX_APPEAR);
+    return shuffle(ids);
+  }
   score(id) { return (this.scores[id] ??= { like: 0, themes: {}, axes: {} }); }
   likedIds() {
     return Object.entries(this.scores)
@@ -192,6 +271,7 @@ export class Engine {
     if (!card) return;
     this.history.push({ ...card, choice, at: Date.now() });
     this.applyScore(card, choice);
+    markShown(card.trackIds);
     if (card.theme) {
       const a = (this.asked[card.theme] ??= []);
       card.trackIds.forEach((id) => !a.includes(id) && a.push(id));
@@ -210,6 +290,10 @@ export class Engine {
       if (card.axis && axisD) s.axes[card.axis] = (s.axes[card.axis] || 0) + axisD;
     };
     const [a, b] = card.trackIds;
+    if (card.genre) {
+      const g = (this.genreStats[card.genre] ??= { yes: 0, no: 0 });
+      g[choice === 'yes' ? 'yes' : 'no']++;
+    }
     if (card.type === 'single') {
       if (choice === 'yes') bump(a, 1, 2, 1);
       else bump(a, card.phase === 'basic' ? -1 : -0.25, -1, -0.5);
@@ -249,6 +333,49 @@ export class Engine {
     return THEMES.reduce((min, t) => (count[t.id] < count[min.id] ? t : min), THEMES[0]);
   }
 
+  isLibrary(id) { return LIBRARY_SOURCES.has(this.pool[id]?.source); }
+
+  // 探索に出してよい曲か（今回・過去に未出題、かつライブラリ外）
+  isFreshDiscovery(t, pending = []) {
+    if (!t) return false;
+    const used = this.usedIds();
+    pending.forEach((c) => c.trackIds.forEach((i) => used.add(i)));
+    return !used.has(t.id) && !loadShown()[t.id] && !(this.pool[t.id] && this.isLibrary(t.id));
+  }
+
+  // 探索カード：ライブラリにない曲を1曲選んで「こういう曲好き？」と聞く
+  async discoverCard(pending = []) {
+    const ok = (t) => this.isFreshDiscovery(t, pending);
+    const make = (t, note, genre) => {
+      this.addTrack(t, 'discover');
+      return { type: 'single', question: rand(DISCOVER_QUESTIONS), theme: null, axis: null, trackIds: [t.id], discover: true, genre, note };
+    };
+
+    try {
+      // 探索で気に入った曲があれば、たまにそのアーティストを深掘り
+      const likedFinds = this.likedIds().filter((id) => this.pool[id].source === 'discover');
+      if (likedFinds.length && Math.random() < 0.4) {
+        const src = this.pool[rand(likedFinds)];
+        const name = src.artists[0];
+        const t = shuffle(await sp.searchTracks(`artist:"${name}"`, 10)).find(ok);
+        if (t) return make(t, `「${src.name}」が気に入ったなら`, null);
+      }
+      const tried = new Set();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const g = pickGenre(this.genreStats, tried);
+        tried.add(g.q);
+        let hits = await sp.searchTracks(`genre:"${g.q}"`, 10, Math.floor(Math.random() * 200));
+        if (!hits.length) hits = await sp.searchTracks(g.q, 10, Math.floor(Math.random() * 50));
+        const t = shuffle(hits).find(ok);
+        if (t) return make(t, `${g.label}${t.year ? ` · ${t.year}年` : ''}`, g.q);
+      }
+    } catch (e) {
+      if (e instanceof sp.AuthError) throw e;
+      console.warn('探索カードの曲が見つからない', e);
+    }
+    return null;
+  }
+
   // LLM なしでも動くルールベースの出題
   async ruleBatch(n) {
     if (this.unseen().length < 12) await this.expandPool();
@@ -259,9 +386,11 @@ export class Engine {
       if (id) taken.add(id);
       return id;
     };
+    // シーン別: 半分は高評価曲の聞き直し、半分は新しい曲
     const pickForTheme = (theme) => {
-      const asked = new Set(this.asked[theme] || []);
-      const id = this.likedIds().find((i) => !asked.has(i) && !taken.has(i)) ?? pickUnseen();
+      const exclude = new Set([...(this.asked[theme] || []), ...taken]);
+      const reuse = Math.random() < 0.5 ? this.reusableLiked(cards, exclude)[0] : undefined;
+      const id = reuse ?? pickUnseen() ?? this.reusableLiked(cards, exclude)[0];
       if (id) taken.add(id);
       return id;
     };
@@ -270,6 +399,10 @@ export class Engine {
       const pos = this.history.length + this.queue.length + k;
       const phase = phaseOf(pos, this.total);
       let card;
+      if (isDiscoverSlot(pos)) {
+        card = await this.discoverCard(cards);
+        if (card) { card.trackIds.forEach((i) => taken.add(i)); cards.push({ id: newId(), phase, ...card }); continue; }
+      }
       if (phase === 'basic') {
         const pair = k % 2 === 0;
         const ids = pair ? [pickUnseen(), pickUnseen()] : [pickUnseen()];
@@ -277,8 +410,7 @@ export class Engine {
         card = { type: pair ? 'pair' : 'single', question: rand(BASIC_QUESTIONS[pair ? 'pair' : 'single']), theme: null, axis: null, trackIds: ids };
       } else if (phase === 'axis') {
         const axis = AXES[pos % AXES.length];
-        const liked = this.likedIds().filter((i) => !taken.has(i));
-        const a = liked.length ? liked[Math.floor(Math.random() * Math.min(liked.length, 10))] : pickUnseen();
+        const a = (Math.random() < 0.5 ? this.reusableLiked(cards, taken)[0] : undefined) ?? pickUnseen();
         if (a) taken.add(a);
         const b = pickUnseen();
         if (!a || !b) continue;
@@ -298,14 +430,19 @@ export class Engine {
   // LLM がスワイプ履歴を見て次の質問と候補曲を決める
   async llmBatch(n) {
     const start = this.history.length + this.queue.length;
-    const phases = Array.from({ length: n }, (_, k) => phaseOf(start + k, this.total));
+    const allPhases = Array.from({ length: n }, (_, k) => phaseOf(start + k, this.total));
+    const slots = Array.from({ length: n }, (_, k) => isDiscoverSlot(start + k));
+    const phases = allPhases.filter((_, k) => !slots[k]); // 通常カードのフェーズ
+    const nDisc = slots.filter(Boolean).length;
     if (this.unseen().length < 20) await this.expandPool();
+    const discoverLog = this.history.filter((h) => h.discover).slice(-15)
+      .map((h) => ({ track: this.fmt(h.trackIds[0]), note: h.note, liked: h.choice === 'yes' }));
 
     const recent = this.history.slice(-30).map((h) => ({
       question: h.question, theme: h.theme, axis: h.axis, type: h.type,
       tracks: h.trackIds.map((id) => this.fmt(id)), choice: h.choice,
     }));
-    const liked = this.likedIds().slice(0, 25).map((id) => ({
+    const liked = this.reusableLiked().slice(0, 15).map((id) => ({
       pool_id: id, track: this.fmt(id), like: this.scores[id].like, themes: this.scores[id].themes,
       already_asked_themes: THEME_IDS.filter((t) => (this.asked[t] || []).includes(id)),
     }));
@@ -313,7 +450,8 @@ export class Engine {
 
     const prompt = `あなたは音楽の好みを探るスワイプ式アプリの出題者です。
 ユーザーはカードを右（承認）/左（スキップ）でスワイプします。pair カードは左=A（1曲目）、右=B（2曲目）を選びます。
-次の ${n} 枚のカードを作ってください。各カードのフェーズは順に ${JSON.stringify(phases)} です。
+cards に ${phases.length} 枚のカードを作ってください。各カードのフェーズは順に ${JSON.stringify(phases)} です。
+${nDisc ? `さらに discoveries に、探索カード用の曲を ${nDisc + 2} 曲提案してください（後述）。` : 'discoveries は空配列にしてください。'}
 
 # フェーズごとの方針
 - basic: 「どっちが好き？」「この曲、好き？」のような単純な好み確認。theme と axis は none。候補リストから幅広いジャンル・年代を混ぜる。
@@ -324,9 +462,16 @@ export class Engine {
 - tracks は single なら1件、pair なら2件。
 - 原則として「候補リスト」か「高評価リスト」の pool_id を使う（scene では、まだそのテーマで聞いていない高評価曲を優先）。
 - 好みを広げる探索として、合計2件まで、リストにない実在の曲を title と artist で提案してよい（pool_id は空文字）。架空の曲は禁止。
-- 同じ曲を複数カードで使わない。question は日本語30字以内で、フェーズに合った自然な問いかけにする。
+- 同じ曲を複数カードで使わない。カードの半分以上は候補リストのまだ出していない曲にする。question は日本語30字以内で、フェーズに合った自然な問いかけにする。
+
+# 探索カード（discoveries）
+- 画面では「こういう曲好き？」と1曲ずつ聞く。ユーザーのライブラリ（高評価・候補リスト）にない、実在する曲だけ。
+- 好みに近いけれど知らなそうな曲と、普段と違うジャンルの曲を混ぜる。探索の反応で好評だったジャンルや雰囲気は深掘りし、不評だったものは避ける。
+- note はジャンル・年代・雰囲気の短い紹介。genre は近いものを選び、無ければ other。
 
 # データ
+探索の反応: ${JSON.stringify(discoverLog)}
+ジャンル別の反応: ${JSON.stringify(this.genreStats)}
 直近の回答: ${JSON.stringify(recent)}
 高評価リスト: ${JSON.stringify(liked)}
 候補リスト: ${JSON.stringify(candidates)}`;
@@ -349,8 +494,12 @@ export class Engine {
             console.warn(e);
           }
         }
-        // basic/axis では出題済みの曲を避ける（scene では高評価曲の再利用を許可）
-        if (t && !ids.includes(t.id) && (phases[k] === 'scene' || !usedNow.has(t.id))) ids.push(t.id);
+        if (!t || ids.includes(t.id)) continue;
+        // 新しい曲はそのまま採用。出題済みの曲は、高評価・上限未満・直近に出ていない場合だけ再利用
+        const fresh = !usedNow.has(t.id);
+        const reusable = phases[k] !== 'basic' && (this.scores[t.id]?.like || 0) > 0
+          && this.appearCount(t.id, cards) < MAX_APPEAR && !this.recentIds(cards).has(t.id);
+        if (fresh || reusable) ids.push(t.id);
       }
       if (ids.length !== want) continue;
       ids.forEach((id) => usedNow.add(id));
@@ -364,7 +513,36 @@ export class Engine {
         trackIds: ids,
       });
     }
-    return cards;
+
+    // 探索枠を差し込んで、元の並び順どおりに組み立てる
+    const pool = [...(out.discoveries || [])];
+    const result = [];
+    let ni = 0;
+    for (let k = 0; k < n; k++) {
+      if (slots[k]) {
+        let card = null;
+        while (!card && pool.length) {
+          const d = pool.shift();
+          try {
+            const t = await sp.searchTrack(d.title, d.artist);
+            if (this.isFreshDiscovery(t, [...cards, ...result])) {
+              this.addTrack(t, 'discover');
+              card = {
+                type: 'single', question: rand(DISCOVER_QUESTIONS), theme: null, axis: null, trackIds: [t.id],
+                discover: true, note: String(d.note || '').slice(0, 30), genre: DISCOVER_GENRES.some((g) => g.q === d.genre) ? d.genre : null,
+              };
+            }
+          } catch (e) {
+            if (e instanceof sp.AuthError) throw e;
+          }
+        }
+        card ??= await this.discoverCard([...cards, ...result]);
+        if (card) result.push({ id: newId(), phase: allPhases[k], ...card });
+      } else if (cards[ni]) {
+        result.push({ ...cards[ni++], phase: allPhases[k] });
+      }
+    }
+    return result;
   }
 
   // ---- 最終出力：テーマ別プレイリスト案 ----
@@ -375,6 +553,19 @@ export class Engine {
   }
 
   async finalize() {
+    return this.withDiscoveries(await this.finalizeThemes());
+  }
+
+  // 探索で気に入った曲を「新しく見つけた曲」プレイリストにまとめる
+  withDiscoveries(list) {
+    const finds = this.likedIds().filter((id) => this.pool[id].source === 'discover').map((id) => this.pool[id]);
+    if (finds.length >= 2 && !list.some((p) => p.theme === 'discoveries')) {
+      list.push({ theme: 'discoveries', title: '🧭 スワイプで新しく見つけた曲', description: '探索カードで「好き」と答えた、ライブラリになかった曲', tracks: finds });
+    }
+    return list;
+  }
+
+  async finalizeThemes() {
     if (this.llm) {
       try {
         const r = await this.llmFinalize();

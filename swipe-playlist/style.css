@@ -50,6 +50,8 @@ h1 { font-size: 24px; line-height: 1.4; margin: 0; }
 .phase { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .chip { font-size: 12px; background: #24303a; border-radius: 999px; padding: 2px 10px; }
 .question { font-size: 20px; margin: 6px 0 14px; line-height: 1.4; }
+.chip.discover { background: #3a2f12; color: var(--amber); }
+.note { margin: -8px 0 12px; color: var(--amber); font-size: 13px; }
 .tracks { display: flex; flex-direction: column; gap: 12px; }
 .track { position: relative; background: #121316; border-radius: 14px; padding: 10px; }
 .track-row { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }

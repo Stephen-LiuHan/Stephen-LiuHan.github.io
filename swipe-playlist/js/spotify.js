@@ -58,14 +58,27 @@ export async function getTopTracks(timeRange = 'medium_term', limit = 50) {
   return (d?.items || []).map(normalizeTrack).filter(Boolean);
 }
 
-export async function getSavedTracks(limit = 50) {
-  const d = await api('/me/tracks', { query: { limit } });
+export async function getSavedTracks(limit = 50, offset = 0) {
+  const d = await api('/me/tracks', { query: { limit, offset } });
   return (d?.items || []).map((i) => normalizeTrack(i.track)).filter(Boolean);
 }
 
+// お気に入り曲をライブラリ全体からランダムに数ページ取る（毎回同じ曲にならないように）
+export async function getSavedTracksRandom(pages = 3) {
+  const head = await api('/me/tracks', { query: { limit: 1 } });
+  const total = head?.total || 0;
+  if (total <= 50) return getSavedTracks(50, 0);
+  const offsets = new Set();
+  while (offsets.size < Math.min(pages, Math.ceil(total / 50))) {
+    offsets.add(Math.floor(Math.random() * Math.max(1, total - 50)));
+  }
+  const lists = await Promise.all([...offsets].map((o) => getSavedTracks(50, o)));
+  return lists.flat();
+}
+
 // Personal tier では limit の上限が 10
-export async function searchTracks(q, limit = 10) {
-  const d = await api('/search', { query: { q, type: 'track', limit: Math.min(limit, 10), market: 'from_token' } });
+export async function searchTracks(q, limit = 10, offset = 0) {
+  const d = await api('/search', { query: { q, type: 'track', limit: Math.min(limit, 10), offset: Math.min(offset, 990), market: 'from_token' } });
   return (d?.tracks?.items || []).map(normalizeTrack).filter(Boolean);
 }
 

@@ -120,10 +120,11 @@ function renderCard(card) {
   const tr = card.trackIds.map((id) => engine.pool[id]);
   el.innerHTML = `
     <div class="card-head">
-      <span class="phase">${PHASE_LABEL[card.phase] || ''}</span>
+      ${card.discover ? '<span class="chip discover">🧭 探索</span>' : `<span class="phase">${PHASE_LABEL[card.phase] || ''}</span>`}
       ${th ? `<span class="chip">${th.emoji} ${esc(th.label)}</span>` : ''}
     </div>
     <h2 class="question">${esc(card.question)}</h2>
+    ${card.note ? `<p class="note">${esc(card.note)}</p>` : ''}
     <div class="tracks">${card.type === 'pair' ? trackBlock(tr[0], '← A') + trackBlock(tr[1], 'B →') : trackBlock(tr[0])}</div>
     <div class="stamp stamp-right">${card.type === 'pair' ? 'B' : '承認'}</div>
     <div class="stamp stamp-left">${card.type === 'pair' ? 'A' : 'スキップ'}</div>`;
